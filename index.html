@@ -1,0 +1,506 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+  <title>OCEAN RADAR</title>
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.181.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.181.0/examples/jsm/",
+      "locar": "https://unpkg.com/locar@0.2.12/dist/locar.es.js"
+    }
+  }
+  </script>
+
+  <style>
+    :root{--a:#80eee0;--panel:rgba(5,28,39,.78)}
+    *{box-sizing:border-box}body{margin:0;background:#000;overflow:hidden;font-family:Arial,sans-serif;color:white}
+    #hud{position:fixed;inset:0;z-index:2000;pointer-events:none;padding:max(18px,env(safe-area-inset-top)) 18px max(18px,env(safe-area-inset-bottom));display:flex;flex-direction:column;justify-content:space-between}
+    .top,.bottom{background:var(--panel);border:1px solid #80eee066;border-radius:12px;padding:15px;backdrop-filter:blur(8px)}
+    .brand{display:flex;justify-content:space-between;align-items:center;font-size:11px;letter-spacing:2px;color:var(--a);border-bottom:1px solid #80eee044;padding-bottom:12px}
+    .readout{display:flex;justify-content:space-between;align-items:center;padding-top:12px}.label{font-size:10px;letter-spacing:2px;color:var(--a)}
+    #distance{font-size:36px;font-weight:700;line-height:1.2}#status{font-size:11px;color:#c0d9df;margin-top:8px;overflow-wrap:anywhere}
+    .radar{width:76px;height:76px;border:1px solid var(--a);border-radius:50%;position:relative;overflow:hidden;background:repeating-radial-gradient(circle,transparent 0 11px,#80eee044 12px 13px);flex-shrink:0}
+    .radar:before{content:'';position:absolute;inset:0;background:conic-gradient(from 0deg,transparent 0 290deg,#80eee055 359deg);animation:sweep 3s linear infinite}@keyframes sweep{to{transform:rotate(360deg)}}
+    .radar:after{content:'';position:absolute;inset:50% 0 auto;height:1px;background:#80eee055}.radar i{position:absolute;left:50%;top:0;bottom:0;width:1px;background:#80eee055}
+    .frame{position:absolute;left:17%;right:17%;top:34%;bottom:33%;background:linear-gradient(var(--a),var(--a)) top left/24px 2px,linear-gradient(var(--a),var(--a)) top left/2px 24px,linear-gradient(var(--a),var(--a)) top right/24px 2px,linear-gradient(var(--a),var(--a)) top right/2px 24px,linear-gradient(var(--a),var(--a)) bottom left/24px 2px,linear-gradient(var(--a),var(--a)) bottom left/2px 24px,linear-gradient(var(--a),var(--a)) bottom right/24px 2px,linear-gradient(var(--a),var(--a)) bottom right/2px 24px;background-repeat:no-repeat;opacity:.65}
+    #mission{font-size:18px;font-weight:bold;margin:8px 0}#hint{font-size:12px;color:#c0d9df;line-height:1.5}.actions{display:flex;justify-content:space-between;gap:8px;margin-top:12px}
+    button{pointer-events:auto;border:1px solid #80eee077;background:#102d3b;color:#e3fffa;border-radius:8px;padding:11px 14px;font-size:12px;touch-action:manipulation}#soundButton{display:none}#startButton{display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);z-index:2100;background:#80eee0;color:#071e2b;font-weight:bold}
+    #hud[data-state="found"] .frame{animation:pulse 1.5s ease-in-out infinite}@keyframes pulse{50%{opacity:1;filter:drop-shadow(0 0 5px #80eee0)}}
+    @media(max-height:550px){.top,.bottom{padding:8px}.radar{width:45px;height:45px}#distance{font-size:24px}.frame{top:40%;bottom:35%}}
+    @media(prefers-reduced-motion:reduce){.radar:before,.frame{animation:none!important}}
+  </style>
+</head>
+
+<body>
+
+  <div id="hud" data-state="search">
+    <header class="top"><div class="brand"><strong>OCEAN RADAR</strong><span id="gps">GPS · WAIT</span></div>
+    <div class="readout"><div><div class="label">TARGET DISTANCE</div><div id="distance">-- m</div></div><div class="radar" aria-label="탐색 애니메이션 (방향 표시 아님)"><i></i></div></div>
+    <div id="status" role="status">AR 준비 중...</div></header>
+    <div class="frame" aria-hidden="true"></div>
+    <footer class="bottom"><div class="label">SPECIMEN / 001</div><div id="mission">SEARCHING</div><div id="hint">해양 생물의 신호를 찾고 있습니다.</div><div class="actions" id="controls"><button id="soundButton">소리 켜기</button><button id="reset">↻ 초기화</button></div></footer>
+  </div>
+  <button id="startButton">카메라 다시 시작</button>
+
+  <script type="module">
+
+    import * as THREE from "three";
+    import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+    import * as LocAR from "locar";
+
+    const status = document.getElementById("status");
+    const startButton = document.getElementById("startButton");
+    const soundButton = document.getElementById("soundButton");
+
+
+    // ▼▼▼ 이 오브젝트의 위치: GPS 측정 페이지에서 구한 평균 위도(lat), 경도(lng)를 넣으세요 ▼▼▼
+    const OBJECT_LAT = 36.8500787;
+    const OBJECT_LNG = 127.1509398;
+
+    // 설정 제일중요!!!!!!!
+    const cfg = {
+      modelFile: "./Shark.glb",  // 모델 변경시 여기!
+      imageFile: "./background.jpg", // 이미지 변경시 여기!
+      videoFile: "./sasa.mp4", // 영상 변경시 여기!!!
+
+      modelSize: 3.0,       // 모델의 가장 긴 변을 이 길이(m)로 자동 맞춤 (마커 버전과 같은 방식)
+      eyeHeight: 1.4,       // 폰을 든 높이(m) 사람의 시선값!!! 
+      lift: 0.8,            // 바닥에서 오브젝트를 띄우는 높이(m). 0 이면 바닥에 닿는다!!! 피하자!!! 파묻힐 수 있음!
+
+      panelWidth: 4.0,      // 이미지/영상 가로 길이(m)
+      panelGap: 0.15,       // 영상과 이미지 사이 간격(m)
+      panelOffset: 1.2,     // 오브젝트와 같이 있을 때, 이미지와 영상이 우측으로 표출되는 거리(m)
+
+      loadRadius: 30,       // 이 거리(m) 안이면 glb/이미지 불러오기
+      unloadRadius: 50,     // 이 거리(m) 밖이면 제거 (깜빡임 방지 여유)
+      videoRadius: 15,      // 이 거리(m) 안의 가장 가까운 오브젝트 1개만 영상 재생
+
+      gpsMinAccuracy: 30,   // 오차가 이 값(m)보다 큰 GPS 값은 무시
+      gpsMinDistance: 2     // 거리(m) 미만 이동은 위치 갱신 안 함
+    };
+
+    let app = null;
+    let locar = null;
+    let objects = [];
+    const active = new Map();   // id -> 화면에 올라간 오브젝트 정보
+    let user = null;            // LocAR 가 채택한 위치
+    let rawAccuracy = null;     // 필터 전 GPS 오차 (화면 표시용)
+    let started = false;
+    let starting = false;
+
+    const gltfLoader = new GLTFLoader();
+    const textureLoader = new THREE.TextureLoader();
+
+    const videoState = { id: null, video: null, texture: null, plane: null };
+    let soundEnabled = false;
+
+    const camWorld = new THREE.Vector3();
+    const objWorld = new THREE.Vector3();
+
+
+    // 유틸
+    function num(v) {
+      if (v === null || v === undefined || v === "") return NaN;
+      return Number(v);
+    }
+
+    function distanceM(lat1, lng1, lat2, lng2) {
+      const R = 6371000, rad = Math.PI / 180;
+      const dLat = (lat2 - lat1) * rad, dLng = (lng2 - lng1) * rad;
+      const a = Math.sin(dLat / 2) ** 2 +
+                Math.cos(lat1 * rad) * Math.cos(lat2 * rad) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    }
+
+    function disposeObject(root) {
+      root.traverse((child) => {
+        if (child.geometry) child.geometry.dispose();
+        if (child.material) {
+          const mats = Array.isArray(child.material) ? child.material : [child.material];
+          mats.forEach((m) => {
+            Object.keys(m).forEach((k) => {
+              if (m[k] && m[k].isTexture) m[k].dispose();
+            });
+            m.dispose();
+          });
+        }
+      });
+    }
+
+    // 상단 상태 표시
+    function renderStatus() {
+      const hud = document.getElementById("hud");
+      const gps = document.getElementById("gps");
+      const distance = document.getElementById("distance");
+      const mission = document.getElementById("mission");
+      const hint = document.getElementById("hint");
+      const nearest = objects.filter(o => Number.isFinite(o.d)).sort((a,b)=>a.d-b.d)[0];
+      const entry = nearest && active.get(nearest.id);
+      const ready = !!user && rawAccuracy !== null && rawAccuracy <= cfg.gpsMinAccuracy;
+      gps.textContent = ready ? "GPS · ONLINE" : "GPS · WAIT";
+      distance.textContent = nearest ? nearest.d.toFixed(1) + " m" : "-- m";
+      status.textContent = rawAccuracy === null ? "GPS 신호 확인 중" : "GPS 오차 ±" + rawAccuracy.toFixed(1) + "m";
+      if(entry?.fail.model || entry?.fail.image) status.textContent += " · 일부 파일 로딩 실패";
+      let state = "search", title = "SEARCHING", message = "해양 생물의 신호를 찾고 있습니다.";
+      if (!ready) message = "GPS 신호가 안정될 때까지 기다려 주세요.";
+      else if (nearest && nearest.d <= cfg.videoRadius && entry?.hasModel) {state="found";title="SHARK DETECTED";message="신호 확인 완료. 주변을 천천히 비춰 보세요.";}
+      else if (nearest && nearest.d <= cfg.loadRadius) {state="near";title="SIGNAL FOUND";message=entry?.fail.model ? "3D 모델 파일을 확인해 주세요." : "목표 지점에 접근하고 있습니다.";}
+      else if (nearest) message="목표 지점까지 이동해 주세요.";
+      hud.dataset.state=state;mission.textContent=title;hint.textContent=message;
+    }
+
+    // 영상
+    function clearVideo() {
+      if (videoState.video) {
+        videoState.video.pause();
+        videoState.video.removeAttribute("src");
+        videoState.video.load();
+      }
+      if (videoState.plane) {
+        if (videoState.plane.parent) videoState.plane.parent.remove(videoState.plane);
+        videoState.plane.geometry.dispose();
+        videoState.plane.material.dispose();
+      }
+      if (videoState.texture) videoState.texture.dispose();
+
+      const entry = active.get(videoState.id);
+      if (entry) entry.videoPlane = null;
+
+      videoState.id = null;
+      videoState.video = null;
+      videoState.texture = null;
+      videoState.plane = null;
+      soundButton.style.display = "none";
+    }
+
+    function updateSoundButton() {
+      soundButton.textContent = soundEnabled ? "소리 끄기" : "소리 켜기";
+    }
+
+    function startVideo(entry) {
+      if (videoState.id === entry.o.id) return;
+      clearVideo();
+
+      const video = document.createElement("video");
+      video.crossOrigin = "anonymous";
+      video.src = cfg.videoFile;
+      video.loop = true;
+      video.muted = !soundEnabled;   // 자동 재생을 위해 기본 음소거
+      video.playsInline = true;
+      video.preload = "auto";
+      video.setAttribute("playsinline", "");
+      video.setAttribute("webkit-playsinline", "");
+
+      videoState.id = entry.o.id;
+      videoState.video = video;
+
+      video.addEventListener("loadedmetadata", () => {
+        if (videoState.video !== video) return;           
+        if (!video.videoWidth || !video.videoHeight) {
+          entry.fail.video = true;
+          clearVideo();
+          return;
+        }
+
+        const texture = new THREE.VideoTexture(video);
+        texture.colorSpace = THREE.SRGBColorSpace;
+
+        const w = cfg.panelWidth;
+        const h = w * video.videoHeight / video.videoWidth;
+
+        const plane = new THREE.Mesh(
+          new THREE.PlaneGeometry(w, h),
+          new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
+        );
+
+        entry.videoPlane = plane;
+        entry.videoH = h;
+        entry.panels.add(plane);
+        layoutPanels(entry);
+
+        videoState.texture = texture;
+        videoState.plane = plane;
+
+        soundButton.style.display = "block";
+        updateSoundButton();
+
+        video.play().catch((error) => {
+          console.log("영상 재생 오류:", error);
+        });
+      });
+
+      video.addEventListener("error", () => {
+        if (videoState.video !== video) return;
+        entry.fail.video = true;      // 영상 없음: 건너뜀
+        clearVideo();
+      });
+
+      video.load();
+    }
+
+    soundButton.addEventListener("click", async () => {
+      if (!videoState.video) return;
+      soundEnabled = !soundEnabled;
+      videoState.video.muted = !soundEnabled;
+      updateSoundButton();
+      try { await videoState.video.play(); } catch (e) { console.log("영상 재생 오류:", e); }
+    });
+
+    function updateVideoTarget() {
+      let best = null;
+      active.forEach((e) => {
+        if (e.o.d <= cfg.videoRadius && !e.fail.video && (!best || e.o.d < best.o.d)) best = e;
+      });
+
+      const cur = videoState.id !== null ? active.get(videoState.id) : null;
+
+      if (cur && cur.o.d <= cfg.videoRadius + 5 && !cur.fail.video) {
+        if (best && best !== cur && best.o.d < cur.o.d - 3) startVideo(best);
+        return;
+      }
+
+      if (best) startVideo(best);
+      else clearVideo();
+    }
+
+
+    function layoutPanels(e) {
+      const base = e.o.lift;
+      const x = e.hasModel ? cfg.panelOffset : 0;
+
+      if (e.imagePlane) {
+        e.imagePlane.position.set(x, base + e.imgH / 2, 0);
+      }
+      if (e.videoPlane) {
+        const below = e.imgH ? e.imgH + cfg.panelGap : 0;
+        e.videoPlane.position.set(x, base + below + e.videoH / 2, 0);
+      }
+    }
+
+    function addEntry(o) {
+      const root = new THREE.Group();      
+      const content = new THREE.Group();   
+      content.position.y = -cfg.eyeHeight;
+      root.add(content);
+
+      const panels = new THREE.Group();   
+      content.add(panels);
+
+      const entry = {
+        o, root, content, panels,
+        imagePlane: null, imgH: 0,
+        videoPlane: null, videoH: 0,
+        hasModel: false,                   
+        disposed: false,
+        fail: { model: false, image: false, video: false }
+      };
+
+
+      locar.add(root, o.lng, o.lat, 0);
+      active.set(o.id, entry);
+
+      // 3D 모델
+      gltfLoader.load(
+        cfg.modelFile,
+        (gltf) => {
+          if (entry.disposed) { disposeObject(gltf.scene); return; }
+
+          const model = gltf.scene;
+          const box = new THREE.Box3().setFromObject(model);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+
+          const maxDimension = Math.max(size.x, size.y, size.z);
+          if (!Number.isFinite(maxDimension) || maxDimension <= 0) {
+            entry.fail.model = true;
+            return;
+          }
+
+          model.position.set(-center.x, -box.min.y, -center.z);
+
+          const fit = new THREE.Group();
+          fit.scale.setScalar(o.modelSize / maxDimension);
+          fit.position.y = o.lift;
+          fit.rotation.y = Math.PI / 2; // Y축 90도 회전
+          fit.position.z = -o.modelSize * 0.1; // Z축으로 모델 크기의 10% 이동
+          fit.add(model);
+          content.add(fit);
+
+          entry.hasModel = true;
+          layoutPanels(entry);
+          renderStatus();
+        },
+        undefined,
+        () => { entry.fail.model = true; renderStatus(); }
+      );
+
+      // 이미지 패널
+      textureLoader.load(
+        cfg.imageFile,
+        (texture) => {
+          if (entry.disposed) { texture.dispose(); return; }
+
+          texture.colorSpace = THREE.SRGBColorSpace;
+          const w = cfg.panelWidth;
+          const h = w * texture.image.height / texture.image.width;
+
+          const plane = new THREE.Mesh(
+            new THREE.PlaneGeometry(w, h),
+            new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
+          );
+
+          entry.imagePlane = plane;
+          entry.imgH = h;
+          panels.add(plane);
+          layoutPanels(entry);
+        },
+        undefined,
+        () => { entry.fail.image = true; renderStatus(); }
+      );
+    }
+
+    function removeEntry(id) {
+      const e = active.get(id);
+      if (!e) return;
+
+      e.disposed = true;
+      if (videoState.id === id) clearVideo();
+
+      app.scene.remove(e.root);
+      disposeObject(e.root);
+      active.delete(id);
+    }
+
+    function refresh() {
+      if (!user) return;
+
+      objects.forEach((o) => {
+        o.d = distanceM(user.lat, user.lng, o.lat, o.lng);
+
+        if (active.has(o.id)) {
+          if (o.d > cfg.unloadRadius) removeEntry(o.id);
+        } else if (o.d <= cfg.loadRadius) {
+          addEntry(o);
+        }
+      });
+
+      updateVideoTarget();
+      renderStatus();
+    }
+
+
+    // 이 페이지의 오브젝트 1개 준비 (위치는 위쪽 OBJECT_LAT, OBJECT_LNG)
+    function setupObject() {
+      const lat = num(OBJECT_LAT), lng = num(OBJECT_LNG);
+      if (!isFinite(lat) || !isFinite(lng)) {
+        throw new Error("index.html 위쪽의 OBJECT_LAT, OBJECT_LNG 에 좌표를 넣어 주세요");
+      }
+
+      objects = [{
+        id: 1,
+        lat, lng,
+        lift: cfg.lift,
+        modelSize: cfg.modelSize
+      }];
+    }
+
+
+    // 카메라 + GPS 시작
+    async function startAR() {
+
+      if (started || starting) return;
+
+      starting = true;
+
+      status.textContent = "카메라 권한 확인 중...";
+      startButton.style.display = "none";
+
+      try {
+
+        if (!("geolocation" in navigator)) {
+          throw new Error("이 브라우저는 위치 기능을 지원하지 않습니다");
+        }
+
+        setupObject();
+
+        app = new LocAR.App({
+          cameraOptions: { hFov: 80, near: 0.1, far: 1000 },
+          gpsOptions: {
+            gpsMinAccuracy: cfg.gpsMinAccuracy,
+            gpsMinDistance: cfg.gpsMinDistance
+          },
+          deviceOrientationOptions: { enabled: true, enablePermissionDialog: true }
+        });
+
+        // 조명
+        app.scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 1.5));
+        const directionalLight = new THREE.DirectionalLight(0xffffff, 2);
+        directionalLight.position.set(1, 2, 3);
+        app.scene.add(directionalLight);
+
+        // 이미지/영상이 사용자 쪽을 바라보게 회전
+        app.scene.onBeforeRender = (renderer, scene, camera) => {
+          camera.getWorldPosition(camWorld);
+          active.forEach((e) => {
+            e.root.getWorldPosition(objWorld);
+            e.panels.rotation.y = Math.atan2(camWorld.x - objWorld.x, camWorld.z - objWorld.z);
+          });
+        };
+
+        locar = await app.start();
+
+        locar.on("gpsupdate", (ev) => {
+          const c = ev.position.coords;
+          user = { lat: c.latitude, lng: c.longitude, acc: c.accuracy };
+          refresh();
+        });
+
+        locar.on("gpserror", (e) => {
+          status.textContent = "위치 오류: " + (e.message || e.code);
+        });
+
+        await locar.startGps();
+
+        // 필터 전 GPS 오차 (LocAR 는 기준을 통과한 값만 알려주므로 따로 받음)
+        navigator.geolocation.watchPosition(
+          (pos) => { rawAccuracy = pos.coords.accuracy; renderStatus(); },
+          () => {},
+          { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }
+        );
+
+        started = true;
+        starting = false;
+
+        renderStatus();
+
+      } catch (error) {
+
+        console.error("AR 시작 오류:", error);
+
+        starting = false;
+
+        status.textContent = (error && (error.message || error.code)) || "카메라를 시작할 수 없습니다";
+        startButton.style.display = "block";
+
+      }
+
+    }
+
+    startAR();
+
+    // 실패했을 때 다시 시작
+    startButton.addEventListener("click", () => location.reload());
+
+
+    // 초기화
+    document.getElementById("reset").addEventListener("click", () => location.reload());
+
+  </script>
+</body>
+</html>
